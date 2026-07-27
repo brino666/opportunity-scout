@@ -1,0 +1,519 @@
+"""
+main.py — CLI entry point for Income Agents.
+
+Commands:
+  add-bounty  Manually add a specific GitHub issue bounty to the work queue
+  scout       Find new opportunities (SEO gaps, SaaS ideas)
+  work        Generate deliverables for top-ranked opportunities
+  review      Interactive review queue — approve or reject agent output
+  submit      Deliver all approved items to live platforms
+  log         Record income manually
+  dashboard   Show full pipeline overview
+  run         Full cycle: scout → work → dashboard (skips submit — you review first)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import click
+from rich.columns import Columns
+from rich.console import Console
+from rich.logging import RichHandler
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+import requests
+import store
+from agents import score_opportunity, solve_bounty, spec_saas, write_article
+from config import (
+    FOCUS_AREAS,
+    GITHUB_TOKEN,
+    HAS_LLM,
+    MAX_SAAS_IDEAS_PER_RUN,
+    MAX_SEO_TOPICS_PER_RUN,
+    PLATFORMS,
+)
+from delivery import publish_all_articles, submit_github_pr
+from scouts import scout_saas_ideas, scout_seo_content, scout_scankit_opportunities
+
+console = Console()
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(message)s",
+    handlers=[RichHandler(console=console, show_path=False)],
+)
+logger = logging.getLogger("income_agents")
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+def _status_panel() -> None:
+    lines = PLATFORMS.summary()
+    lines += [f"Focus areas: {', '.join(FOCUS_AREAS)}"]
+    console.print(Panel("\n".join(lines), title="[bold cyan]Platform status[/bold cyan]", expand=False))
+
+
+def _opp_table(opps: list[dict], title: str = "Opportunities") -> None:
+    if not opps:
+        console.print(f"[dim]No {title.lower()} to show.[/dim]")
+        return
+    t = Table(title=title, show_lines=False, expand=True)
+    t.add_column("#", justify="right", width=3, style="dim")
+    t.add_column("Type", width=8, style="cyan")
+    t.add_column("Title", ratio=4)
+    t.add_column("Value", justify="right", width=8, style="green")
+    t.add_column("ROI", justify="right", width=5, style="yellow")
+    t.add_column("Source", width=12, style="dim")
+    for i, o in enumerate(opps, 1):
+        val = f"${o['value_usd']:.0f}" if o.get("value_usd") else "—"
+        t.add_row(str(i), o["type"], o["title"][:70], val, f"{o['roi_score']:.0f}", o["source"])
+    console.print(t)
+
+
+def _review_table(items: list[dict]) -> None:
+    if not items:
+        console.print("[dim]Review queue is empty.[/dim]")
+        return
+    t = Table(title="Review Queue", show_lines=True, expand=True)
+    t.add_column("#", justify="right", width=3, style="dim")
+    t.add_column("ID", width=10, style="dim")
+    t.add_column("Type", width=10, style="cyan")
+    t.add_column("Title", ratio=4)
+    t.add_column("Created", width=12, style="dim")
+    for i, item in enumerate(items, 1):
+        t.add_row(str(i), item["id"], item["output_type"], item["title"] or "—", (item["created_at"] or "")[:10])
+    console.print(t)
+
+
+# ---------------------------------------------------------------------------
+# add-bounty  (manual intake — user curates, agent solves)
+# ---------------------------------------------------------------------------
+
+@click.group()
+def cli() -> None:
+    """Income Agents — autonomous agentic income pipeline."""
+
+
+@cli.command("add-bounty")
+@click.option("--url", required=True, help="Full GitHub issue URL, e.g. https://github.com/owner/repo/issues/123")
+@click.option("--title", default="", help="Override issue title (fetched from GitHub API if omitted)")
+@click.option("--reward", default=0.0, type=float, help="Bounty reward in USD (optional)")
+def add_bounty(url: str, title: str, reward: float) -> None:
+    """Manually add a specific GitHub issue to the bounty work queue."""
+    store.init_db()
+
+    # Validate URL shape
+    if "github.com" not in url or "/issues/" not in url:
+        console.print("[red]URL must be a GitHub issue: https://github.com/owner/repo/issues/N[/red]")
+        raise SystemExit(1)
+
+    # Check for duplicate
+    import sqlite3
+    from config import DB_PATH
+    with sqlite3.connect(DB_PATH) as con:
+        existing = con.execute(
+            "SELECT id, status FROM opportunities WHERE url=? AND type='bounty'", (url,)
+        ).fetchone()
+    if existing:
+        oid, status = existing
+        console.print(f"[yellow]Already in DB (id: {oid}, status: {status}) — skipping.[/yellow]")
+        return
+
+    # Fetch issue title from GitHub API if not provided
+    if not title:
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "income-agents/1.0"}
+        if GITHUB_TOKEN:
+            gh_headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+        api_url = url.replace("https://github.com/", "https://api.github.com/repos/")
+        try:
+            with console.status("Fetching issue title from GitHub…"):
+                r = requests.get(api_url, headers=gh_headers, timeout=12)
+                r.raise_for_status()
+                data = r.json()
+                title = data.get("title") or url
+                description = (data.get("body") or "")[:500]
+        except Exception as e:
+            console.print(f"[yellow]Could not fetch from GitHub ({e}) — using URL as title.[/yellow]")
+            title = url
+            description = ""
+    else:
+        description = ""
+
+    roi = score_opportunity({"type": "bounty", "title": title, "value_usd": reward}) if HAS_LLM else 70.0
+    oid = store.upsert_opportunity(
+        type_="bounty",
+        title=title,
+        description=description,
+        url=url,
+        source="manual",
+        value_usd=reward,
+        roi_score=roi,
+        metadata={"reward_usd": reward},
+    )
+    console.print(f"[green]✓ Bounty added (id: {oid})[/green]")
+    console.print(f"  Title:  {title}")
+    console.print(f"  URL:    {url}")
+    if reward:
+        console.print(f"  Reward: ${reward:.2f}")
+    console.print("\nRun [bold]python main.py work --type bounty --limit 1[/bold] to generate a solution.")
+
+
+# ---------------------------------------------------------------------------
+# scout
+# ---------------------------------------------------------------------------
+
+
+@cli.command()
+@click.option("--type", "pipeline", default="all", help="all | seo | saas")
+def scout(pipeline: str) -> None:
+    """Scan official APIs for new income opportunities."""
+    store.init_db()
+    _status_panel()
+
+    total = 0
+
+    if pipeline in ("all", "seo"):
+        with console.status("[bold cyan]Scouting SEO content gaps (Brave + HN Algolia)..."):
+            seo_opps = scout_seo_content()
+        console.print(f"[green]SEO opportunities: {len(seo_opps)}[/green]")
+        for s in seo_opps:
+            roi = score_opportunity({**s, "type": "seo"}) if HAS_LLM else float(s.get("gap_score", 40))
+            store.upsert_opportunity(
+                type_="seo", title=s["title"], description=s.get("description", ""),
+                url=s.get("sample_urls", [""])[0] if s.get("sample_urls") else "",
+                source=s["source"], value_usd=0, roi_score=roi, metadata=s,
+            )
+        total += len(seo_opps)
+
+    if pipeline in ("all", "saas"):
+        with console.status("[bold cyan]Scouting SaaS ideas (HN Algolia + GitHub trending)..."):
+            saas_opps = scout_saas_ideas()
+        console.print(f"[green]SaaS ideas: {len(saas_opps)}[/green]")
+        for s in saas_opps:
+            roi = score_opportunity({**s, "type": "saas"}) if HAS_LLM else float(s.get("demand_score", 40))
+            store.upsert_opportunity(
+                type_="saas", title=s["title"], description=s.get("description", ""),
+                url=s.get("url", ""), source=s["source"], value_usd=0,
+                roi_score=roi, metadata=s,
+            )
+        total += len(saas_opps)
+
+    if pipeline in ("all", "scankit"):
+        with console.status("[bold cyan]Scouting ScanKit market signals (HN + Brave)..."):
+            sk_opps = scout_scankit_opportunities()
+        console.print(f"[green]ScanKit signals: {len(sk_opps)}[/green]")
+        for s in sk_opps:
+            roi = score_opportunity({**s, "type": s.get("type", "saas")}) if HAS_LLM else float(s.get("gap_score", 50))
+            store.upsert_opportunity(
+                type_=s.get("type", "saas"), title=s["title"], description=s.get("description", ""),
+                url=s.get("hn_url") or (s.get("sample_urls", [""])[0] if s.get("sample_urls") else ""),
+                source="scankit_market", value_usd=0, roi_score=roi, metadata=s,
+            )
+        total += len(sk_opps)
+
+    console.print(f"\n[bold]Scout complete — {total} opportunities processed into the database.[/bold]")
+
+
+# ---------------------------------------------------------------------------
+# work
+# ---------------------------------------------------------------------------
+
+@cli.command()
+@click.option("--type", "pipeline", default="all", help="all | bounty | seo | saas | scankit")
+@click.option("--limit", default=3, show_default=True, help="Max opportunities to work on per type")
+def work(pipeline: str, limit: int) -> None:
+    """Generate deliverables for top-ranked opportunities. Results go to review queue."""
+    store.init_db()
+
+    if not HAS_LLM:
+        console.print(Panel(
+            "No LLM credentials found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY to enable agent work.\n"
+            "See .env.example for setup instructions.",
+            title="[yellow]LLM required for work command[/yellow]",
+        ))
+        return
+
+    generated = 0
+
+    # Bounties first when explicitly requested (or all) — user already curated these
+    if pipeline in ("bounty",):
+        bounty_opps = store.fetch_opportunities(type_="bounty", limit=limit)
+        if not bounty_opps:
+            console.print("[dim]No bounties in queue. Use `add-bounty --url <github_issue_url>` first.[/dim]")
+        for opp in bounty_opps:
+            console.print(f"[cyan]Solving bounty:[/cyan] {opp['title'][:70]}")
+            try:
+                with console.status("Fetching issue context + generating solution…"):
+                    result = solve_bounty({**opp, **json.loads(opp.get("metadata") or "{}")})
+            except Exception as exc:
+                logger.warning("Bounty solve failed for %s: %s", opp["id"], exc)
+                continue
+            if not result:
+                logger.warning("solve_bounty returned nothing for %s", opp["id"])
+                continue
+            rqid = store.add_to_review(
+                opportunity_id=opp["id"],
+                output_type="pr",
+                title=result.get("pr_title") or opp["title"],
+                output_content=result.get("solution_code", ""),
+                metadata={
+                    "pr_title": result.get("pr_title"),
+                    "pr_body": result.get("pr_body"),
+                    "file_hints": result.get("file_hints", []),
+                    "confidence": result.get("confidence"),
+                },
+            )
+            store.mark_opportunity(opp["id"], "working")
+            confidence = result.get("confidence", "?")
+            console.print(f"[green]  → Solution queued for review (id: {rqid}, confidence: {confidence})[/green]")
+            generated += 1
+
+    # SEO articles — fastest to generate, highest volume, most valuable for long-term traffic
+    if pipeline in ("all", "seo"):
+        seo_opps = store.fetch_opportunities(type_="seo", limit=limit)
+        if not seo_opps:
+            console.print("[dim]No new SEO opportunities in queue. Run `scout` first.[/dim]")
+        for opp in seo_opps:
+            console.print(f"[cyan]Writing article for:[/cyan] {opp['title'][:70]}")
+            meta = json.loads(opp.get("metadata") or "{}")
+            try:
+                with console.status("Generating article..."):
+                    result = write_article({**opp, **meta})
+            except Exception as exc:
+                logger.warning("Article generation failed for %s: %s", opp["id"], exc)
+                continue
+            if not result:
+                logger.warning("write_article returned empty for %s", opp["id"])
+                continue
+            rqid = store.add_to_review(
+                opportunity_id=opp["id"],
+                output_type="article",
+                title=result.get("title") or opp["title"],
+                output_content=result.get("body", ""),
+                metadata={k: v for k, v in result.items() if k != "body"},
+            )
+            store.mark_opportunity(opp["id"], "working")
+            console.print(f"[green]  → Article queued for review (id: {rqid})[/green]")
+            generated += 1
+
+    # SaaS specs next
+    if pipeline in ("all", "saas"):
+        saas_opps = store.fetch_opportunities(type_="saas", limit=limit)
+        if not saas_opps:
+            console.print("[dim]No new SaaS ideas in queue. Run `scout` first.[/dim]")
+        for opp in saas_opps:
+            console.print(f"[cyan]Speccing SaaS idea:[/cyan] {opp['title'][:70]}")
+            meta = json.loads(opp.get("metadata") or "{}")
+            try:
+                with console.status("Generating product spec + scaffold..."):
+                    result = spec_saas({**opp, **meta})
+            except Exception as exc:
+                logger.warning("SaaS spec failed for %s: %s", opp["id"], exc)
+                continue
+            if not result:
+                continue
+            import json as _json
+            rqid = store.add_to_review(
+                opportunity_id=opp["id"],
+                output_type="saas_spec",
+                title=result.get("product_name") or opp["title"],
+                output_content=_json.dumps(result, indent=2),
+                metadata=result,
+            )
+            store.mark_opportunity(opp["id"], "working")
+            console.print(f"[green]  → SaaS spec queued for review (id: {rqid})[/green]")
+            generated += 1
+
+
+    console.print(f"\n[bold]Work complete — {generated} items added to review queue.[/bold]")
+    console.print("Run [bold]python main.py review[/bold] to approve or reject them.")
+
+
+# ---------------------------------------------------------------------------
+# review (interactive)
+# ---------------------------------------------------------------------------
+
+@cli.command()
+@click.option("--show-content/--no-content", default=True, help="Print the full generated content")
+def review(show_content: bool) -> None:
+    """Interactive review queue — read agent output, then approve or reject."""
+    store.init_db()
+    items = store.fetch_review_queue(status="pending")
+
+    if not items:
+        console.print("[green]No items pending review.[/green]")
+        return
+
+    console.print(f"[bold]{len(items)} item(s) pending your review.[/bold]\n")
+    _review_table(items)
+    console.print()
+
+    for item in items:
+        console.rule(f"[bold cyan]{item['output_type'].upper()}[/bold cyan]  {item['title']}")
+        console.print(f"[dim]ID: {item['id']} | Opportunity: {item.get('opp_url', '—')} | Value: ${item.get('value_usd', 0):.0f}[/dim]\n")
+
+        if show_content:
+            content = item.get("output_content") or ""
+            if item["output_type"] in ("article",):
+                console.print(Markdown(content[:4000]))
+            else:
+                console.print(content[:4000])
+            if len(content) > 4000:
+                console.print(f"[dim]... ({len(content) - 4000} more characters)[/dim]")
+
+        console.print()
+        action = Prompt.ask(
+            "[bold]Action[/bold]",
+            choices=["approve", "reject", "skip"],
+            default="skip",
+        )
+
+        if action == "approve":
+            store.set_review_status(item["id"], "approved")
+            store.mark_opportunity(item["opportunity_id"], "done")
+            console.print("[green]✓ Approved — run `submit` to deliver to live platform.[/green]")
+        elif action == "reject":
+            note = Prompt.ask("Rejection reason (optional)", default="")
+            store.set_review_status(item["id"], "rejected", note)
+            store.mark_opportunity(item["opportunity_id"], "new")  # recycle — regenerate on next run
+            console.print("[red]✗ Rejected — opportunity reset for next run.[/red]")
+        else:
+            console.print("[dim]Skipped.[/dim]")
+
+        console.print()
+
+
+# ---------------------------------------------------------------------------
+# submit
+# ---------------------------------------------------------------------------
+
+@cli.command()
+def submit() -> None:
+    """Deliver all approved items to their respective live platforms."""
+    store.init_db()
+    approved = store.fetch_review_queue(status="approved")
+
+    if not approved:
+        console.print("[dim]No approved items to submit. Run `review` first.[/dim]")
+        return
+
+    for item in approved:
+        otype = item["output_type"]
+        console.print(f"[cyan]Submitting[/cyan] [{otype}] {item['title'][:60]}")
+
+        result: dict = {}
+        if otype == "pr":
+            result = submit_github_pr(item)
+        elif otype == "article":
+            result = publish_all_articles(item)
+        elif otype == "saas_spec":
+            console.print("[yellow]SaaS specs are for manual implementation — no automatic delivery.[/yellow]")
+            store.set_review_status(item["id"], "submitted")
+            continue
+        else:
+            console.print(f"[red]Unknown output type: {otype}[/red]")
+            continue
+
+        if result.get("status") == "submitted":
+            url = result.get("pr_url") or result.get("article_url") or result.get("all_urls") or ""
+            store.set_review_status(item["id"], "submitted", submission_url=url)
+            console.print(f"[green]  ✓ Submitted: {url}[/green]")
+            # Show per-platform breakdown if multi-platform
+            for line in result.get("message", "").splitlines():
+                console.print(f"  [dim]{line}[/dim]")
+        else:
+            console.print(f"[red]  ✗ Error: {result.get('message', 'Unknown error')}[/red]")
+
+
+# ---------------------------------------------------------------------------
+# log (manual income entry)
+# ---------------------------------------------------------------------------
+
+@cli.command()
+@click.argument("amount", type=float)
+@click.option("--platform", default="github", help="Platform where income was received")
+@click.option("--notes", default="", help="Optional notes")
+def log(amount: float, platform: str, notes: str) -> None:
+    """Manually log income received."""
+    store.init_db()
+    iid = store.log_income(review_id="manual", amount_usd=amount, platform=platform, notes=notes)
+    console.print(f"[green]Logged ${amount:.2f} from {platform} (id: {iid})[/green]")
+
+
+# ---------------------------------------------------------------------------
+# dashboard
+# ---------------------------------------------------------------------------
+
+@cli.command()
+def dashboard() -> None:
+    """Full pipeline overview: opportunities, review queue, income."""
+    store.init_db()
+    _status_panel()
+
+    # Opportunity counts
+    counts = store.opportunity_counts()
+    count_lines = []
+    for type_ in ("bounty", "seo", "saas"):
+        new = counts.get(f"{type_}:new", 0)
+        working = counts.get(f"{type_}:working", 0)
+        done = counts.get(f"{type_}:done", 0)
+        count_lines.append(f"[bold]{type_.upper()}[/bold]  new:{new}  working:{working}  done:{done}")
+    console.print(Panel("\n".join(count_lines) or "No opportunities yet — run `scout`",
+                         title="[bold magenta]Opportunity Pipeline[/bold magenta]"))
+
+    # Top opportunities
+    top = store.fetch_opportunities(status="new", limit=10)
+    _opp_table(top, title="Top New Opportunities (ranked by ROI)")
+
+    # Review queue
+    pending = store.fetch_review_queue(status="pending")
+    approved = store.fetch_review_queue(status="approved")
+    console.print(f"\n[bold]Review queue:[/bold] {len(pending)} pending, {len(approved)} approved & ready to submit")
+    if pending:
+        _review_table(pending[:5])
+
+    # Income
+    summary = store.income_summary()
+    total = summary.get("total", 0)
+    by_platform = summary.get("by_platform", {})
+    income_str = f"[bold green]Total earned: ${total:.2f}[/bold green]"
+    if by_platform:
+        income_str += "\n" + "  ".join(f"{p}: ${v:.2f}" for p, v in by_platform.items())
+    console.print(Panel(income_str, title="[bold green]Income Log[/bold green]", expand=False))
+
+    console.print("\n[dim]Commands: scout | work | review | submit | log <amount> | run[/dim]")
+
+
+# ---------------------------------------------------------------------------
+# run (full cycle without submit — you review before anything goes live)
+# ---------------------------------------------------------------------------
+
+@cli.command()
+@click.option("--type", "pipeline", default="all", help="all | seo | saas")
+@click.option("--limit", default=3, show_default=True, help="Max items to work on per pipeline type")
+def run(pipeline: str, limit: int) -> None:
+    """Full cycle: scout → work → dashboard. You still review before submit."""
+    ctx = click.get_current_context()
+    ctx.invoke(scout, pipeline=pipeline)
+    console.print()
+    ctx.invoke(work, pipeline=pipeline, limit=limit)
+    console.print()
+    ctx.invoke(dashboard)
+    console.print(
+        Panel(
+            "Agent cycle complete.\n\n"
+            "Next step: [bold]python main.py review[/bold] — read and approve/reject generated output.\n"
+            "Then:       [bold]python main.py submit[/bold] — deliver approved items to live platforms.",
+            title="[bold]What to do next[/bold]",
+        )
+    )
+
+
+if __name__ == "__main__":
+    cli()
