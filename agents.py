@@ -293,6 +293,15 @@ Make it genuinely useful. Avoid fluff. Do not editorialize about being an AI mid
     else:
         result = parsed
 
+    # Source attribution — this is literally answering a question someone asked
+    # publicly; link back to it. Added in code (not trusted to the LLM's prose)
+    # so it can never be silently omitted, and so the URL is always the real one.
+    if is_hn_source and hn_thread_url:
+        result["body"] = (
+            f"*This piece was written in response to [a discussion on Hacker News]({hn_thread_url}).*\n\n"
+            + result.get("body", "")
+        )
+
     # Disclosure footer — README commits to "clearly AI-assisted" articles; added
     # in code rather than trusted to the LLM's prose so it's never accidentally dropped.
     result["body"] = result.get("body", "") + (
