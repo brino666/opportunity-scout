@@ -449,7 +449,14 @@ Produce a JSON object with:
   build_time_days   — realistic estimate for a solo dev + AI agent
   scaffold_code     — a Next.js or Python FastAPI starter (key files only, as a single markdown code block)
   deploy_notes      — step-by-step to get live on Vercel + Supabase
-  risks             — top 2 risks to validate before building"""
+  risks             — top 2 risks to validate before building
+  outreach_pitch    — a short (3-4 sentence) message to post back to whoever originally asked this
+                       question, for AFTER the product is actually built and live. It must reference
+                       their specific problem to show you genuinely read their post, then point to the
+                       live product (use the placeholder [PRODUCT_URL]) as the answer. CRITICAL: this
+                       field must NEVER include scaffold_code, deploy_notes, specific implementation
+                       details, or anything else that would let them build this themselves instead of
+                       paying for it — it sells the finished product, it does not teach how to make it."""
 
     raw = _call_llm(prompt, system=system, model=LLM_CAPABLE, max_tokens=3000)
     parsed = _safe_json(raw)
