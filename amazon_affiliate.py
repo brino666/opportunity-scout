@@ -254,7 +254,10 @@ def _affiliate_search_url(title: str, author: str = "") -> str:
     purchase without needing a verified ASIN.
     """
     query = f"{title} {author}".strip()
-    return f"https://www.amazon.com/s?k={quote_plus(query)}&tag={AMAZON_ASSOCIATE_TAG}"
+    return (
+        f"https://www.amazon.com/s?k={quote_plus(query)}"
+        f"&tag={AMAZON_ASSOCIATE_TAG}&linkCode=ogi&th=1&psc=1"
+    )
 
 
 def search_books(keyword: str, max_results: int = 2) -> list[dict[str, str]]:
