@@ -429,13 +429,21 @@ def spec_saas(opp: dict) -> dict[str, Any] | None:
         "Design simple, shippable micro-SaaS tools. Avoid feature creep. "
         "Prioritise tools that can be built in a weekend and charge $9-$29/month."
     )
-    prompt = f"""Design and scaffold a micro-SaaS based on this demand signal:
+
+    # Split into two calls on purpose: asking for the full spec text AND a
+    # multi-file code scaffold in one response risks running past the token
+    # budget before the JSON closes — exactly what happened here (product_name
+    # silently became the raw opportunity title, and outreach_pitch never even
+    # got generated, because the whole response failed to parse). The spec
+    # fields are the part that actually matters for deciding what to build and
+    # what to say to the person who asked — losing those to a truncated code
+    # block is a much worse failure than the scaffold itself coming back short.
+    spec_prompt = f"""Design a micro-SaaS based on this demand signal:
 
 Signal: {opp.get('title', '')}
 Context: {opp.get('description', '')[:600]}
 Source: {opp.get('source', '')}
 
-Our tech stack preference: Next.js (frontend), Supabase (DB/auth), Stripe (payments), Vercel (deploy).
 Our focus areas: {', '.join(FOCUS_AREAS)}
 
 Produce a JSON object with:
@@ -447,29 +455,47 @@ Produce a JSON object with:
   pricing           — suggested pricing tier(s) with justification
   monetisation      — how money flows in (subscription | one-time | usage-based)
   build_time_days   — realistic estimate for a solo dev + AI agent
-  scaffold_code     — a Next.js or Python FastAPI starter (key files only, as a single markdown code block)
-  deploy_notes      — step-by-step to get live on Vercel + Supabase
   risks             — top 2 risks to validate before building
   outreach_pitch    — a short (3-4 sentence) message to post back to whoever originally asked this
                        question, for AFTER the product is actually built and live. It must reference
                        their specific problem to show you genuinely read their post, then point to the
                        live product (use the placeholder [PRODUCT_URL]) as the answer. CRITICAL: this
-                       field must NEVER include scaffold_code, deploy_notes, specific implementation
+                       field must NEVER include code, deployment steps, specific implementation
                        details, or anything else that would let them build this themselves instead of
                        paying for it — it sells the finished product, it does not teach how to make it."""
 
-    raw = _call_llm(prompt, system=system, model=LLM_CAPABLE, max_tokens=3000)
+    raw = _call_llm(spec_prompt, system=system, model=LLM_CAPABLE, max_tokens=1800)
     parsed = _safe_json(raw)
-    # The whole point of this pipeline is going back to whoever asked for this —
-    # carry the real source thread forward into the spec itself, not just the
-    # scouted opportunity row, so it's still findable once you're looking at an
-    # approved spec later.
     source_url = opp.get("hn_url") or opp.get("url", "")
     if not parsed:
+        # Spec text itself failed to parse — nothing reliable to build on.
         return {
             "product_name": opp.get("title", "Unnamed"),
             "spec": raw,
             "source_url": source_url,
         }
     parsed["source_url"] = source_url
+
+    # Second call, entirely dedicated to code — if this fails or truncates,
+    # the spec above (already validated and returned-ready) is unaffected.
+    scaffold_prompt = f"""Give this micro-SaaS a starter code scaffold and deploy notes:
+
+Product: {parsed.get('product_name', '')} — {parsed.get('tagline', '')}
+Core features: {', '.join(parsed.get('core_features', []) or [])}
+Tech stack preference: Next.js (frontend), Supabase (DB/auth), Stripe (payments), Vercel (deploy).
+
+Produce a JSON object with:
+  scaffold_code — a Next.js or Python FastAPI starter (key files only, as a single markdown code block)
+  deploy_notes  — step-by-step to get live on Vercel + Supabase"""
+
+    scaffold_raw = _call_llm(scaffold_prompt, system=system, model=LLM_CAPABLE, max_tokens=3000)
+    scaffold_parsed = _safe_json(scaffold_raw)
+    if scaffold_parsed:
+        parsed["scaffold_code"] = scaffold_parsed.get("scaffold_code", "")
+        parsed["deploy_notes"] = scaffold_parsed.get("deploy_notes", "")
+    else:
+        logger.warning("Scaffold generation failed to parse for %r — spec is still usable without it", parsed.get("product_name"))
+        parsed["scaffold_code"] = ""
+        parsed["deploy_notes"] = "Scaffold generation failed — spec text is still valid, re-run `work` to retry just the code."
+
     return parsed
