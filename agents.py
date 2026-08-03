@@ -464,7 +464,7 @@ Produce a JSON object with:
                        details, or anything else that would let them build this themselves instead of
                        paying for it — it sells the finished product, it does not teach how to make it."""
 
-    raw = _call_llm(spec_prompt, system=system, model=LLM_CAPABLE, max_tokens=1800)
+    raw = _call_llm(spec_prompt, system=system, model=LLM_CAPABLE, max_tokens=2500)
     parsed = _safe_json(raw)
     source_url = opp.get("hn_url") or opp.get("url", "")
     if not parsed:
@@ -475,6 +475,19 @@ Produce a JSON object with:
             "source_url": source_url,
         }
     parsed["source_url"] = source_url
+
+    # _safe_json's fallback bracket-matcher can find *a* closing brace on a
+    # truncated response and "succeed" with a partial result instead of
+    # failing — silently dropping whichever fields the model hadn't gotten
+    # to yet. outreach_pitch and risks are asked for last, so they're what's
+    # most exposed to this. Missing must be visible, never silently absent.
+    for field in ("outreach_pitch", "risks"):
+        if not parsed.get(field):
+            logger.warning(
+                "spec_saas: %s missing from parsed response for %r — likely a partial/truncated parse",
+                field, parsed.get("product_name"),
+            )
+            parsed[field] = f"[GENERATION INCOMPLETE — {field} was not produced, re-run `work` for this opportunity]"
 
     # Second call, entirely dedicated to code — if this fails or truncates,
     # the spec above (already validated and returned-ready) is unaffected.
