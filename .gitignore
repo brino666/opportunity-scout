@@ -1,0 +1,12 @@
+# Secrets — never commit real API keys
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local SQLite database (generated opportunities/review queue, not source)
+*.db
+*.db-journal

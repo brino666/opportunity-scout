@@ -45,6 +45,7 @@ HAS_LLM = HAS_ANTHROPIC or HAS_OPENAI
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")            # PAT with repo scope — needed for PR submission
 BRAVE_API_KEY = os.getenv("BRAVE_API_KEY", "")         # Free 2000 queries/month at brave.com/search/api
 DEVTO_API_KEY = os.getenv("DEVTO_API_KEY", "")         # Free at dev.to/settings/extensions
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "") # From dashboard.stripe.com — use a test key (sk_test_...) first
 HASHNODE_TOKEN = os.getenv("HASHNODE_TOKEN", "")       # Free at hashnode.com/settings/developer
 HASHNODE_PUB_ID = os.getenv("HASHNODE_PUB_ID", "")    # Your Hashnode publication ID
 MEDIUM_TOKEN = os.getenv("MEDIUM_TOKEN", "")           # Free at medium.com/me/settings → Integration tokens
@@ -100,6 +101,7 @@ class PlatformStatus:
     hashnode_delivery: bool = field(default_factory=lambda: bool(HASHNODE_TOKEN and HASHNODE_PUB_ID))
     medium_delivery: bool = field(default_factory=lambda: bool(MEDIUM_TOKEN))
     amazon_affiliate: bool = field(default_factory=lambda: HAS_AMAZON_AFFILIATE)
+    stripe_monetize: bool = field(default_factory=lambda: bool(STRIPE_SECRET_KEY))
     llm: bool = field(default_factory=lambda: HAS_LLM)
 
     def summary(self) -> list[str]:
@@ -111,6 +113,7 @@ class PlatformStatus:
         lines.append(f"Hashnode publish: {'✓' if self.hashnode_delivery else '✗ (set HASHNODE_TOKEN + HASHNODE_PUB_ID)'}")
         lines.append(f"Medium publish: {'✓' if self.medium_delivery else '✗ (set MEDIUM_TOKEN)'}")
         lines.append(f"Amazon affiliate: {'✓ book links auto-injected' if self.amazon_affiliate else '✗ (set AMAZON_ASSOCIATE_TAG)'}")
+        lines.append(f"Stripe monetize: {'✓' if self.stripe_monetize else '✗ (set STRIPE_SECRET_KEY)'} (`monetize` command)")
         return lines
 
 

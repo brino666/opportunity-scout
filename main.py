@@ -7,6 +7,7 @@ Commands:
   work        Generate deliverables for top-ranked opportunities
   review      Interactive review queue — approve or reject agent output
   submit      Deliver all approved items to live platforms
+  monetize    Create a real Stripe subscription link for an approved, already-built SaaS spec
   log         Record income manually
   dashboard   Show full pipeline overview
   run         Full cycle: scout → work → dashboard (skips submit — you review first)
@@ -413,8 +414,10 @@ def submit() -> None:
         elif otype == "article":
             result = publish_all_articles(item)
         elif otype == "saas_spec":
-            console.print("[yellow]SaaS specs are for manual implementation — no automatic delivery.[/yellow]")
-            store.set_review_status(item["id"], "submitted")
+            console.print(
+                "[yellow]SaaS specs are for manual implementation — build and deploy it yourself, "
+                f"then run `python main.py monetize {item['id']} --price N` for a real subscription link.[/yellow]"
+            )
             continue
         else:
             console.print(f"[red]Unknown output type: {otype}[/red]")
@@ -429,6 +432,60 @@ def submit() -> None:
                 console.print(f"  [dim]{line}[/dim]")
         else:
             console.print(f"[red]  ✗ Error: {result.get('message', 'Unknown error')}[/red]")
+
+
+# ---------------------------------------------------------------------------
+# monetize — real Stripe subscription link for an approved, already-built SaaS spec
+# ---------------------------------------------------------------------------
+
+@cli.command()
+@click.argument("review_id")
+@click.option("--price", type=float, required=True, help="Monthly subscription price in USD")
+def monetize(review_id: str, price: float) -> None:
+    """
+    Create a real Stripe subscription payment link for an approved SaaS spec,
+    and produce the final outreach message with the real link dropped in.
+
+    This does NOT build or deploy anything — only use it after you've actually
+    built and deployed the product yourself. Use a test-mode STRIPE_SECRET_KEY
+    (sk_test_...) to try this safely before ever pointing it at a live key.
+    """
+    store.init_db()
+    approved = store.fetch_review_queue(status="approved")
+    item = next((i for i in approved if i["id"] == review_id and i["output_type"] == "saas_spec"), None)
+    if not item:
+        console.print(f"[red]No approved SaaS spec found with id {review_id}.[/red]")
+        console.print("[dim]Run `python main.py review` first, or check the id with `dashboard`.[/dim]")
+        return
+
+    spec = json.loads(item.get("metadata") or "{}")
+    product_name = spec.get("product_name") or item["title"]
+    pitch = spec.get("outreach_pitch", "")
+
+    console.print(f"[cyan]Product:[/cyan] {product_name}")
+    console.print(f"[cyan]Price:[/cyan] ${price:.2f}/month")
+    if not Confirm.ask(
+        "\n[bold]This creates a REAL product + price + payment link in your Stripe account.[/bold] Continue?",
+        default=False,
+    ):
+        console.print("[yellow]Cancelled — nothing created.[/yellow]")
+        return
+
+    from stripe_link import create_subscription_link
+    try:
+        link = create_subscription_link(product_name, price, description=spec.get("tagline", ""))
+    except Exception as exc:
+        console.print(f"[red]Stripe error: {exc}[/red]")
+        return
+
+    final_pitch = pitch.replace("[PRODUCT_URL]", link["payment_link_url"]) if pitch else (
+        f"Built this for you: {product_name} — {link['payment_link_url']}"
+    )
+    store.set_review_status(item["id"], "submitted", submission_url=link["payment_link_url"])
+
+    console.print(f"\n[green]✓ Real subscription link created:[/green] {link['payment_link_url']}")
+    console.print("\n[bold]Final message — read it before you send it anywhere:[/bold]\n")
+    console.print(Panel(final_pitch))
 
 
 # ---------------------------------------------------------------------------
