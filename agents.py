@@ -241,7 +241,9 @@ def write_article(opp: dict) -> dict[str, Any] | None:
     keyword = opp.get("keyword") or opp.get("title", "")
     sample_urls = opp.get("sample_urls") or []
 
-    hn_thread_url = opp.get("url", "")
+    # "url" is often an external project a Show HN/Launch HN post links to, not
+    # the discussion itself — prefer the real thread URL scouts.py now preserves.
+    hn_thread_url = opp.get("hn_url") or opp.get("url", "")
     is_hn_source = "news.ycombinator.com" in hn_thread_url
     hn_comment_field = (
         "\n  hn_comment       — 2-3 sentence direct answer to this Ask HN question, ending exactly with "

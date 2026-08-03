@@ -326,7 +326,12 @@ def scout_seo_content() -> list[dict[str, Any]]:
         )
         for hit in hits:
             title = hit.get("title", "")
-            url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+            # "Show HN"/"Launch HN" posts usually link out to an external project —
+            # that's what sample_urls carries. The real discussion thread is a
+            # different URL and must be kept separately, or it's lost entirely
+            # (this is what write_article needs to credit/link back to the source).
+            hn_url = f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+            url = hit.get("url") or hn_url
             score = hit.get("points", 0) or 0
             ts = hit.get("created_at_i", 0)
             post_date = datetime.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d") if ts else "unknown"
@@ -338,6 +343,7 @@ def scout_seo_content() -> list[dict[str, Any]]:
                 "keyword": title,
                 "gap_score": min(100, score),
                 "sample_urls": [url],
+                "hn_url": hn_url,
             })
 
     logger.info("SEO scout: %d opportunities found", len(results))
