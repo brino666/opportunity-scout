@@ -8,9 +8,12 @@ Two modes, used automatically in priority order:
                    (Amazon requires 10 qualifying sales before granting API access.)
 
   2. LLM mode   — requires AMAZON_ASSOCIATE_TAG only
-                   Claude picks the 2-3 best-known books for the topic and returns
-                   their ASINs from training knowledge. No API call, works immediately.
-                   Links are constructed as amazon.com/dp/{ASIN}?tag=yourtag-20.
+                   Claude picks the 2-3 best-known books for the topic from training
+                   knowledge. No API call, works immediately. Since the model's guessed
+                   ASIN isn't verified against Amazon's real catalog, links are built as
+                   a search-results page for the title (amazon.com/s?k=...&tag=yourtag-20)
+                   rather than a direct product page — a wrong-but-valid-length ASIN would
+                   otherwise silently link to some unrelated real product.
 
 Either way, articles get a "Recommended Reading" affiliate section appended automatically.
 """
@@ -23,6 +26,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote_plus
 
 import requests
 
@@ -220,9 +224,9 @@ def _llm_book_search(keyword: str, max_results: int) -> list[dict[str, str]]:
         results.append({
             "title":  title,
             "author": b.get("author", ""),
-            "asin":   asin,
+            "asin":   asin,        # kept for reference only — not verified, so not used for the link
             "price":  "",          # unknown without the API
-            "url":    _affiliate_url(asin),
+            "url":    _affiliate_search_url(title, b.get("author", "")),
         })
 
     logger.info("LLM suggested %d book(s) for %r", len(results), keyword)
@@ -238,6 +242,19 @@ def _affiliate_url(asin: str) -> str:
         f"https://www.amazon.com/dp/{asin}"
         f"?tag={AMAZON_ASSOCIATE_TAG}&linkCode=ogi&th=1&psc=1"
     )
+
+
+def _affiliate_search_url(title: str, author: str = "") -> str:
+    """
+    Search-results link instead of a direct product page. Used for LLM-mode
+    results specifically, where the ASIN came from the model's memory, not a
+    real lookup — a wrong-but-valid-length ASIN is a real product page, just
+    the wrong one, which would send readers to some unrelated item. A search
+    link for the real title still earns affiliate credit on any resulting
+    purchase without needing a verified ASIN.
+    """
+    query = f"{title} {author}".strip()
+    return f"https://www.amazon.com/s?k={quote_plus(query)}&tag={AMAZON_ASSOCIATE_TAG}"
 
 
 def search_books(keyword: str, max_results: int = 2) -> list[dict[str, str]]:
