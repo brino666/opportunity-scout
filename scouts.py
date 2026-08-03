@@ -391,7 +391,12 @@ def scout_saas_ideas() -> list[dict[str, Any]]:
     results = []
     for hit in hits:
         title = hit.get("title", "")
-        url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+        # Same distinction as scout_seo_content: an Ask HN post can link out to
+        # something else while asking the actual question. The whole point of
+        # this pipeline is going back to whoever asked — losing the real thread
+        # URL would make that impossible, so keep it separately, always.
+        hn_url = f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+        url = hit.get("url") or hn_url
         score = hit.get("points", 0) or 0
         ts = hit.get("created_at_i", 0)
         post_date = datetime.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d") if ts else "unknown"
@@ -400,6 +405,7 @@ def scout_saas_ideas() -> list[dict[str, Any]]:
             "title": title,
             "description": f"HN post ({post_date}) with {score} points. High engagement = real demand.",
             "url": url,
+            "hn_url": hn_url,
             "demand_score": min(100, score),
         })
 

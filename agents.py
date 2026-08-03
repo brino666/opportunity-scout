@@ -453,9 +453,16 @@ Produce a JSON object with:
 
     raw = _call_llm(prompt, system=system, model=LLM_CAPABLE, max_tokens=3000)
     parsed = _safe_json(raw)
+    # The whole point of this pipeline is going back to whoever asked for this —
+    # carry the real source thread forward into the spec itself, not just the
+    # scouted opportunity row, so it's still findable once you're looking at an
+    # approved spec later.
+    source_url = opp.get("hn_url") or opp.get("url", "")
     if not parsed:
         return {
             "product_name": opp.get("title", "Unnamed"),
             "spec": raw,
+            "source_url": source_url,
         }
+    parsed["source_url"] = source_url
     return parsed
