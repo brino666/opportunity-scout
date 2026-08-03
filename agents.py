@@ -251,12 +251,21 @@ def write_article(opp: dict) -> dict[str, Any] | None:
 
     system = (
         "You are a senior technical content writer. Write engaging, accurate, SEO-optimised articles. "
-        "Use markdown. Include code examples where relevant. Be opinionated and practical."
+        "Use markdown. Be opinionated and practical.\n\n"
+        "CRITICAL — do not fabricate: you were given only a keyword/topic and possibly a title, not any "
+        "real source material. Never invent specific statistics, percentages, benchmark numbers, or pricing "
+        "figures you cannot actually verify from what was given to you. Never write first-person or "
+        "production-experience claims ('I've seen...', 'In production, we...', 'In my testing...') — you "
+        "have none. If the topic names a specific real product/tool/library you were not given documentation "
+        "for, do not invent its function names, imports, or API as if it's that product's real interface — "
+        "write clearly generic/illustrative pseudocode instead (labelled as such), or discuss the underlying "
+        "technique/pattern in general terms rather than asserting specific unverified facts about a named "
+        "product. When in doubt, favor accurate and general over specific and invented."
     )
     prompt = f"""Write a complete SEO-optimised article targeting this keyword:
 
 Keyword / topic: {keyword}
-Existing top content URLs (write something better / more comprehensive):
+Existing top content URLs (write something better / more comprehensive — do not assume you know their contents):
 {chr(10).join(sample_urls) or 'None found'}
 
 Our focus areas: {', '.join(FOCUS_AREAS)}
@@ -268,7 +277,7 @@ Produce a JSON object with:
   tags             — list of 5 relevant tags
   body             — complete article in markdown (aim for 800-1200 words, include intro, 3-5 sections with H2s, practical code snippet if relevant, conclusion){hn_comment_field}
 
-Make it genuinely useful. Avoid fluff. Do not mention AI generation."""
+Make it genuinely useful. Avoid fluff. Do not editorialize about being an AI mid-article (a disclosure is added separately)."""
 
     raw = _call_llm(prompt, system=system, model=LLM_CAPABLE, max_tokens=3000)
     parsed = _safe_json(raw)
@@ -283,6 +292,12 @@ Make it genuinely useful. Avoid fluff. Do not mention AI generation."""
         }
     else:
         result = parsed
+
+    # Disclosure footer — README commits to "clearly AI-assisted" articles; added
+    # in code rather than trusted to the LLM's prose so it's never accidentally dropped.
+    result["body"] = result.get("body", "") + (
+        "\n\n---\n*This article was drafted with AI assistance and reviewed by a human before publishing.*"
+    )
 
     # Inject SaaS tool recommendations — curated list, Claude picks relevant ones
     try:
