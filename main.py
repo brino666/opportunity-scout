@@ -2,21 +2,24 @@
 main.py — CLI entry point for Income Agents.
 
 Commands:
-  add-bounty  Manually add a specific GitHub issue bounty to the work queue
-  scout       Find new opportunities (SEO gaps, SaaS ideas)
-  work        Generate deliverables for top-ranked opportunities
-  review      Interactive review queue — approve or reject agent output
-  submit      Deliver all approved items to live platforms
-  monetize    Create a real Stripe subscription link for an approved, already-built SaaS spec
-  log         Record income manually
-  dashboard   Show full pipeline overview
-  run         Full cycle: scout → work → dashboard (skips submit — you review first)
+  add-bounty     Manually add a specific GitHub issue bounty to the work queue
+  security-scan  Review curated files in a local clone of an in-scope open source
+                 repo (GitHub CLI / Desktop) for real, reachable vulnerabilities
+  scout          Find new opportunities (SEO gaps, SaaS ideas)
+  work           Generate deliverables for top-ranked opportunities
+  review         Interactive review queue — approve or reject agent output
+  submit         Deliver all approved items to live platforms
+  monetize       Create a real Stripe subscription link for an approved, already-built SaaS spec
+  log            Record income manually
+  dashboard      Show full pipeline overview
+  run            Full cycle: scout → work → dashboard (skips submit — you review first)
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 import click
 from rich.columns import Columns
@@ -40,6 +43,7 @@ from config import (
 )
 from delivery import publish_all_articles, submit_github_pr
 from scouts import scout_saas_ideas, scout_seo_content, scout_scankit_opportunities
+from security_agent import REPO_SLUGS, scan_repo_security
 
 console = Console()
 logging.basicConfig(
@@ -163,6 +167,73 @@ def add_bounty(url: str, title: str, reward: float) -> None:
     if reward:
         console.print(f"  Reward: ${reward:.2f}")
     console.print("\nRun [bold]python main.py work --type bounty --limit 1[/bold] to generate a solution.")
+
+
+# ---------------------------------------------------------------------------
+# security-scan  (GitHub's own official bug bounty — CLI/Desktop, both open
+# source, both explicitly in-scope, no hosted infra needed to research them)
+# ---------------------------------------------------------------------------
+
+@cli.command("security-scan")
+@click.option("--repo", "repo_key", type=click.Choice(sorted(REPO_SLUGS)), required=True,
+              help="Which curated target to scan")
+@click.option("--path", "clone_path", required=True,
+              help="Local path to a git clone of that repo, e.g. git clone https://github.com/cli/cli first")
+def security_scan(repo_key: str, clone_path: str) -> None:
+    """
+    Review a curated, hand-picked set of files in a local clone of an
+    in-scope GitHub-owned open source repo (cli/cli or desktop/desktop) for
+    real, reachable vulnerabilities. Every flagged finding goes straight to
+    the review queue -- nothing here is ever auto-submitted anywhere.
+    """
+    store.init_db()
+    if not HAS_LLM:
+        console.print(Panel(
+            "No LLM credentials found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY.",
+            title="[yellow]LLM required for security-scan[/yellow]",
+        ))
+        return
+
+    console.print(f"[bold cyan]Scanning {REPO_SLUGS[repo_key]} ({clone_path})...[/bold cyan]")
+    console.print("[dim]This reviews a small, curated set of files -- not the whole repo. "
+                  "Most files should come back clean; that's expected.[/dim]\n")
+
+    with console.status("Reviewing curated target files..."):
+        findings = scan_repo_security(repo_key, clone_path)
+
+    if not findings:
+        console.print("[dim]Nothing flagged this pass. That's a normal result, not a failure -- "
+                       "these are hand-picked files, not a bulk scan.[/dim]")
+        return
+
+    for f in findings:
+        report = (
+            f"## {f['title']}\n\n"
+            f"**Repo:** {f['repo']}\n"
+            f"**File:** {f['file_path']}\n"
+            f"**Confidence:** {f['confidence']} (LLM self-assessed -- verify by hand before reporting)\n\n"
+            f"### Summary\n{f['summary']}\n\n"
+            f"### Reachability\n{f['reachability']}\n\n"
+            f"### Impact\n{f['impact']}\n\n"
+            f"### Suggested repro steps\n{f['repro_steps']}\n"
+        )
+        url = f"https://github.com/{f['repo']}/blob/main/{f['file_path']}"
+        oid = store.upsert_opportunity(
+            type_="security_finding", title=f["title"], description=f["summary"],
+            url=url, source="security_agent", value_usd=0, roi_score=50,
+            metadata=f,
+        )
+        store.mark_opportunity(oid, "working")
+        rqid = store.add_to_review(
+            opportunity_id=oid, output_type="vuln_candidate",
+            title=f["title"], output_content=report, metadata=f,
+        )
+        console.print(f"[green]  -> flagged:[/green] {f['file_path']} "
+                       f"[dim](confidence: {f['confidence']}, review id: {rqid})[/dim]")
+
+    console.print(f"\n[bold]{len(findings)} candidate(s) queued for review.[/bold]")
+    console.print("Run [bold]python main.py review[/bold] to read them -- "
+                   "verify every single one by hand before it goes anywhere near HackerOne.")
 
 
 # ---------------------------------------------------------------------------
@@ -417,6 +488,21 @@ def submit() -> None:
             console.print(
                 "[yellow]SaaS specs are for manual implementation — build and deploy it yourself, "
                 f"then run `python main.py monetize {item['id']} --price N` for a real subscription link.[/yellow]"
+            )
+            continue
+        elif otype == "vuln_candidate":
+            # NEVER auto-submitted to HackerOne or anywhere else — a wrong or
+            # unverified security report is worse than no report at all, and
+            # only you can actually reproduce and confirm this by hand.
+            reports_dir = Path(__file__).parent / "security_reports"
+            reports_dir.mkdir(exist_ok=True)
+            report_path = reports_dir / f"{item['id']}.md"
+            report_path.write_text(item.get("output_content") or "")
+            store.set_review_status(item["id"], "submitted", submission_url=str(report_path))
+            console.print(f"[green]  ✓ Report written to:[/green] {report_path}")
+            console.print(
+                "[yellow]  This is NOT submitted anywhere. Reproduce it yourself first, then "
+                "paste it into a report at https://hackerone.com/github if it holds up.[/yellow]"
             )
             continue
         else:
