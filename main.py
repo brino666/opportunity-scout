@@ -243,7 +243,7 @@ def work(pipeline: str, limit: int) -> None:
     generated = 0
 
     # Bounties first when explicitly requested (or all) — user already curated these
-    if pipeline in ("bounty",):
+    if pipeline in ("all", "bounty"):
         bounty_opps = store.fetch_opportunities(type_="bounty", limit=limit)
         if not bounty_opps:
             console.print("[dim]No bounties in queue. Use `add-bounty --url <github_issue_url>` first.[/dim]")
