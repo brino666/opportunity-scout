@@ -53,6 +53,17 @@ def _call_llm(prompt: str, system: str = "", model: str | None = None, max_token
                 system=system or "You are a precise, concise assistant. Output only what is asked.",
                 messages=msgs,
             )
+            if resp.stop_reason == "max_tokens":
+                logger.warning(
+                    "LLM response hit the max_tokens cap (%d) and was cut off — "
+                    "output was truncated. Consider raising max_tokens for this call.",
+                    max_tokens,
+                )
+            else:
+                logger.info(
+                    "LLM call used %d/%d output tokens (stop_reason=%s)",
+                    resp.usage.output_tokens, max_tokens, resp.stop_reason,
+                )
             return resp.content[0].text
         except Exception as e:
             logger.warning("Anthropic error: %s", e)
@@ -209,7 +220,12 @@ Produce a JSON object with exactly these keys:
 
 Be conservative about confidence. If the issue is unclear, set confidence to "low" and explain in pr_body."""
 
-    raw = _call_llm(prompt, system=system, model=LLM_CAPABLE, max_tokens=2500)
+    # Generous on purpose for a first real test — a truncated bounty solution
+    # is worse than an oversized one, and we can't know the real ceiling until
+    # we see actual usage logged by _call_llm. 8000 sits just under Sonnet's
+    # standard 8192-token output cap; ratchet this down once real runs show
+    # what solutions actually need.
+    raw = _call_llm(prompt, system=system, model=LLM_CAPABLE, max_tokens=8000)
     parsed = _safe_json(raw)
     if not parsed or not parsed.get("solution_code"):
         # Return raw text as the solution body if JSON parsing failed
