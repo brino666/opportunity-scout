@@ -86,6 +86,22 @@ TARGET_FILES: dict[str, list[tuple[str, str]]] = {
          "Zip extraction used by the extension/skill installers above. Already spot-checked by hand "
          "and looks correct (uses internal/safepaths.Absolute.Join, which rejects path-traversal "
          "entries) — included so the LLM double-checks that read, not to re-guess from scratch."),
+        ("internal/skills/discovery/discovery.go",
+         "Where file.Path values actually come from for skill installation -- the real source feeding "
+         "installer.go's TrimPrefix/Join logic (already checked and found sound). The installer's "
+         "downstream containment check held up on manual review, so the more interesting open question "
+         "is upstream: can DiscoverSkillFiles itself be made to return something unexpected from a "
+         "crafted repo tree (odd characters, symlink tree entries, huge/degenerate trees)? This file "
+         "was too large for the first version of this tool's code-truncation limit to fully see -- "
+         "raised the limit specifically so this file gets read in full."),
+        ("internal/skills/frontmatter/frontmatter.go",
+         "Injects metadata into SKILL.md content pulled from an attacker-controllable repo -- check for "
+         "template/content injection into whatever consumes this file after install (an agent runtime)."),
+        ("pkg/ssh/ssh_keys.go",
+         "SSH key handling/generation for git operations -- not reviewed yet."),
+        ("internal/config/migration/multi_account.go",
+         "Config format migration logic -- migrations that read an older, less-validated format are a "
+         "classic spot for a trust-boundary gap that normal read/write paths don't have."),
     ],
     "desktop": [
         ("app/src/main-process/main.ts",
@@ -116,6 +132,16 @@ REPO_SLUGS = {
     "cli": "cli/cli",
     "desktop": "desktop/desktop",
 }
+
+# Generous on purpose: Claude's context window is ~200k tokens, so 40k chars
+# (roughly 1300-1500 lines of code) costs nothing and actually gets read.
+# The first version of this capped at 9000 chars, which silently truncated
+# several of the larger target files below by 60-70% -- e.g. git/client.go
+# (29k chars) and pkg/cmd/extension/manager.go (24k chars) were reviewed on
+# barely a third of their real content, with no warning that it happened.
+# review_file_for_vulnerabilities() now logs explicitly whenever a file still
+# exceeds this and gets cut, so that failure mode can't happen silently again.
+MAX_CODE_CHARS = 40_000
 
 
 INELIGIBLE_GUARDRAILS = """\
@@ -165,7 +191,7 @@ much more useful than a stretched finding.
 
 CODE:
 ```
-{code[:9000]}
+{code[:MAX_CODE_CHARS]}
 ```
 
 Respond with ONLY a JSON object with exactly these keys:
@@ -188,6 +214,13 @@ def review_file_for_vulnerabilities(repo_key: str, file_path: str, why: str, cod
     """
     if not HAS_LLM:
         return None
+
+    if len(code) > MAX_CODE_CHARS:
+        logger.warning(
+            "%s is %d chars, only reviewing the first %d — the LLM did NOT see "
+            "the rest of this file. A 'nothing flagged' result here is not a clean bill of health.",
+            file_path, len(code), MAX_CODE_CHARS,
+        )
 
     prompt = _build_prompt(repo_key, file_path, why, code)
     raw = _call_llm(
