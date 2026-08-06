@@ -5,7 +5,8 @@ Commands:
   add-bounty     Manually add a specific GitHub issue bounty to the work queue
   security-scan  Review curated files in a local clone of an in-scope open source
                  repo (GitHub CLI / Desktop) for real, reachable vulnerabilities
-  scout          Find new opportunities (SEO gaps, SaaS ideas)
+  scout          Find new opportunities (SEO gaps, SaaS ideas, pre-filtered
+                 GitHub bounty candidates -- discovery only, never auto-worked)
   work           Generate deliverables for top-ranked opportunities
   review         Interactive review queue — approve or reject agent output
   submit         Deliver all approved items to live platforms
@@ -42,7 +43,7 @@ from config import (
     PLATFORMS,
 )
 from delivery import publish_all_articles, submit_github_pr
-from scouts import scout_saas_ideas, scout_seo_content, scout_scankit_opportunities
+from scouts import scout_github_bounties, scout_saas_ideas, scout_seo_content, scout_scankit_opportunities
 from security_agent import REPO_SLUGS, scan_repo_security
 
 console = Console()
@@ -242,13 +243,40 @@ def security_scan(repo_key: str, clone_path: str) -> None:
 
 
 @cli.command()
-@click.option("--type", "pipeline", default="all", help="all | seo | saas")
+@click.option("--type", "pipeline", default="all", help="all | bounty | seo | saas | scankit")
 def scout(pipeline: str) -> None:
     """Scan official APIs for new income opportunities."""
     store.init_db()
     _status_panel()
 
     total = 0
+
+    if pipeline in ("all", "bounty"):
+        with console.status("[bold cyan]Scouting GitHub bounty-labeled issues..."):
+            bounty_candidates = scout_github_bounties()
+        console.print(f"[green]Bounty candidates (pre-filtered, not yet authorized): {len(bounty_candidates)}[/green]")
+        if bounty_candidates:
+            t = Table(title="Bounty Candidates — review, then add-bounty the ones you want", show_lines=True, expand=True)
+            t.add_column("Value", justify="right", width=8, style="green")
+            t.add_column("★", justify="right", width=6, style="yellow")
+            t.add_column("Title", ratio=3)
+            t.add_column("URL", ratio=3, style="dim")
+            for c in bounty_candidates:
+                val = f"${c['value_usd']:.0f}" if c["value_usd"] else "?"
+                t.add_row(val, str(c["repo_stars"]), c["title"][:70], c["url"])
+            console.print(t)
+        for c in bounty_candidates:
+            store.upsert_opportunity(
+                type_="bounty_candidate", title=c["title"], description=c.get("description", ""),
+                url=c["url"], source=c["source"], value_usd=c["value_usd"],
+                roi_score=min(100, c["value_usd"] / 10 + 20), metadata=c,
+            )
+        if bounty_candidates:
+            console.print(
+                "\n[dim]These are pre-filtered candidates, NOT authorized for work -- `work`/`run` can never "
+                "touch them. Pick one and run [bold]add-bounty --url <url>[/bold] yourself to actually queue it.[/dim]"
+            )
+        total += len(bounty_candidates)
 
     if pipeline in ("all", "seo"):
         with console.status("[bold cyan]Scouting SEO content gaps (Brave + HN Algolia)..."):

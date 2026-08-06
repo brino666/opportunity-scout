@@ -22,6 +22,7 @@ import requests
 from config import (
     BRAVE_API_KEY,
     FOCUS_AREAS,
+    GITHUB_TOKEN,
     MAX_SAAS_IDEAS_PER_RUN,
     MAX_SEO_TOPICS_PER_RUN,
 )
@@ -411,3 +412,133 @@ def scout_saas_ideas() -> list[dict[str, Any]]:
 
     logger.info("SaaS scout: %d ideas found", len(results))
     return results
+
+
+# ---------------------------------------------------------------------------
+# GitHub Bounty Scout — the discovery-and-filter step add-bounty was always
+# missing. Searches GitHub's own public issue-search API for bounty-labeled
+# issues across many repos at once, then screens out the obvious junk with
+# real, checkable signals (archived repos, dead repos, no traction) before
+# anything reaches a human. This does NOT decide anything is worth working —
+# it only narrows a large, noisy field down to a short, plausible list.
+#
+# Stored under a SEPARATE opportunity type ("bounty_candidate", not "bounty")
+# on purpose: `work --type bounty` / `run` only ever pick up type="bounty"
+# rows, so nothing this scout finds can ever get auto-worked. Actually
+# authorizing one still requires the same explicit `add-bounty --url ...`
+# step as before -- this only removes the manual browsing/screening labor,
+# not the human decision to commit real time to a specific one.
+# ---------------------------------------------------------------------------
+
+GITHUB_BOUNTY_LABEL_QUERIES = [
+    'label:"💎 Bounty" state:open type:issue',   # Algora's own label convention — real, escrowed money
+    'label:bounty state:open type:issue',        # generic "bounty" label used by many other repos/trackers
+]
+
+MIN_REPO_STARS = 20          # filters out brand-new/no-traction throwaway repos
+MAX_REPO_INACTIVITY_DAYS = 180  # a bounty on a dead repo won't get reviewed or paid, however real the label
+
+_BOUNTY_AMOUNT_RE = re.compile(r"\$\s?([\d,]+(?:\.\d+)?)")
+
+
+def _extract_bounty_amount(*texts: str) -> float:
+    """Best-effort $ amount extraction from label text/title. Returns 0 if none found."""
+    for text in texts:
+        m = _BOUNTY_AMOUNT_RE.search(text or "")
+        if m:
+            try:
+                return float(m.group(1).replace(",", ""))
+            except ValueError:
+                pass
+    return 0.0
+
+
+def scout_github_bounties(max_results: int = 15) -> list[dict[str, Any]]:
+    """
+    Search GitHub's public issue-search API for bounty-labeled issues across
+    many repos, fetch real repo-health signals for each candidate, and filter
+    out the obvious junk. Returns a short list of plausible candidates —
+    never auto-added to the real work queue, see module docstring above.
+    """
+    gh_headers = {"Accept": "application/vnd.github+json"}
+    if GITHUB_TOKEN:
+        gh_headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+
+    try:
+        import sqlite3 as _sq
+        _con = _sq.connect(str(Path(__file__).parent / "income_agents.db"))
+        _seen_urls: set[str] = {
+            r[0] for r in _con.execute(
+                "SELECT url FROM opportunities WHERE type='bounty_candidate'"
+            ).fetchall()
+        }
+        _con.close()
+    except Exception:
+        _seen_urls = set()
+
+    raw_hits: list[dict] = []
+    for query in GITHUB_BOUNTY_LABEL_QUERIES:
+        data = _get(
+            "https://api.github.com/search/issues",
+            params={"q": query, "sort": "created", "order": "desc", "per_page": 30},
+            headers=gh_headers,
+        )
+        if not data:
+            continue
+        raw_hits.extend(data.get("items", []))
+        time.sleep(0.5)  # stay well clear of the search API's tighter rate limit
+
+    repo_cache: dict[str, dict | None] = {}
+    results: list[dict[str, Any]] = []
+
+    for hit in raw_hits:
+        html_url = hit.get("html_url", "")
+        if not html_url or html_url in _seen_urls:
+            continue
+
+        repo_api_url = hit.get("repository_url", "")
+        if not repo_api_url:
+            continue
+
+        if repo_api_url not in repo_cache:
+            repo_cache[repo_api_url] = _get(repo_api_url, headers=gh_headers)
+            time.sleep(0.2)
+        repo = repo_cache[repo_api_url]
+        if not repo:
+            continue  # couldn't fetch repo health signals — skip rather than guess
+
+        # Real, checkable legitimacy signals — not a guess about the specific listing.
+        if repo.get("archived"):
+            continue
+        if (repo.get("stargazers_count") or 0) < MIN_REPO_STARS:
+            continue
+        pushed_at = repo.get("pushed_at", "")
+        if pushed_at:
+            pushed_dt = datetime.datetime.strptime(pushed_at, "%Y-%m-%dT%H:%M:%SZ")
+            if (datetime.datetime.utcnow() - pushed_dt).days > MAX_REPO_INACTIVITY_DAYS:
+                continue  # repo looks abandoned — a real label won't get reviewed or paid here
+
+        labels = [l.get("name", "") for l in hit.get("labels", [])]
+        amount = _extract_bounty_amount(" ".join(labels), hit.get("title", ""))
+
+        results.append({
+            "type": "bounty_candidate",
+            "source": "github_bounty_scout",
+            "title": f"{repo.get('full_name', '?')}: {hit.get('title', '')}",
+            "description": (
+                f"{repo.get('stargazers_count', 0)}★ repo, last active {pushed_at[:10] or 'unknown'}. "
+                f"Labels: {', '.join(labels) or 'none'}. {hit.get('comments', 0)} comment(s) on the issue."
+            ),
+            "url": html_url,
+            "value_usd": amount,
+            "repo_stars": repo.get("stargazers_count", 0),
+            "repo_pushed_at": pushed_at,
+            "issue_comments": hit.get("comments", 0),
+        })
+
+    # Rank by $ amount first (when known), then by repo popularity as a rough
+    # tiebreaker — neither is a guarantee, just a reasonable default sort.
+    results.sort(key=lambda r: (r["value_usd"], r["repo_stars"]), reverse=True)
+
+    logger.info("GitHub bounty scout: %d plausible candidate(s) found (of %d raw hits)", len(results), len(raw_hits))
+    return results[:max_results]
