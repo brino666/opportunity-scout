@@ -257,14 +257,20 @@ def scout(pipeline: str) -> None:
         console.print(f"[green]Bounty candidates (pre-filtered, not yet authorized): {len(bounty_candidates)}[/green]")
         if bounty_candidates:
             t = Table(title="Bounty Candidates — review, then add-bounty the ones you want", show_lines=True, expand=True)
+            t.add_column("#", justify="right", width=3, style="dim")
             t.add_column("Value", justify="right", width=8, style="green")
             t.add_column("★", justify="right", width=6, style="yellow")
-            t.add_column("Title", ratio=3)
-            t.add_column("URL", ratio=3, style="dim")
-            for c in bounty_candidates:
+            t.add_column("Title", ratio=1)
+            for i, c in enumerate(bounty_candidates, 1):
                 val = f"${c['value_usd']:.0f}" if c["value_usd"] else "?"
-                t.add_row(val, str(c["repo_stars"]), c["title"][:70], c["url"])
+                t.add_row(str(i), val, str(c["repo_stars"]), c["title"][:70])
             console.print(t)
+            # Full URLs printed separately, one per line -- a table column on a
+            # narrow phone terminal truncates them to something unusable, and a
+            # cut-off URL can't be pasted into add-bounty or checked by hand.
+            console.print("\n[bold]Full URLs:[/bold]")
+            for i, c in enumerate(bounty_candidates, 1):
+                console.print(f"  {i}. {c['url']}")
         for c in bounty_candidates:
             store.upsert_opportunity(
                 type_="bounty_candidate", title=c["title"], description=c.get("description", ""),
