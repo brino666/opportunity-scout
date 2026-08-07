@@ -3,6 +3,8 @@ main.py — CLI entry point for Income Agents.
 
 Commands:
   add-bounty     Manually add a specific GitHub issue bounty to the work queue
+  add-saas       Manually add a real demand signal (a comment, a question) to
+                 the SaaS spec queue -- e.g. a dev.to article comment
   security-scan  Review curated files in a local clone of an in-scope open source
                  repo (GitHub CLI / Desktop) for real, reachable vulnerabilities
   scout          Find new opportunities (SEO gaps, SaaS ideas, pre-filtered
@@ -168,6 +170,45 @@ def add_bounty(url: str, title: str, reward: float) -> None:
     if reward:
         console.print(f"  Reward: ${reward:.2f}")
     console.print("\nRun [bold]python main.py work --type bounty --limit 1[/bold] to generate a solution.")
+
+
+# ---------------------------------------------------------------------------
+# add-saas  (manual intake — a real person asked for a real tool; capture it
+# so spec_saas can turn it into a spec + an outreach pitch to send back to them)
+# ---------------------------------------------------------------------------
+
+@cli.command("add-saas")
+@click.option("--description", required=True, help="The real pain point / question, e.g. paste the comment text")
+@click.option("--title", default="", help="Short title (defaults to a truncated version of the description)")
+@click.option("--source-url", required=True, help="Link back to where this came from -- the whole point is answering the person who asked")
+def add_saas(description: str, title: str, source_url: str) -> None:
+    """Manually add a real demand signal (a comment, a question) to the SaaS spec queue."""
+    store.init_db()
+
+    if not title:
+        title = description[:70] + ("..." if len(description) > 70 else "")
+
+    import sqlite3
+    from config import DB_PATH
+    with sqlite3.connect(DB_PATH) as con:
+        existing = con.execute(
+            "SELECT id, status FROM opportunities WHERE url=? AND type='saas'", (source_url,)
+        ).fetchone()
+    if existing:
+        oid, status = existing
+        console.print(f"[yellow]Already in DB (id: {oid}, status: {status}) — skipping.[/yellow]")
+        return
+
+    roi = score_opportunity({"type": "saas", "title": title, "description": description}) if HAS_LLM else 60.0
+    oid = store.upsert_opportunity(
+        type_="saas", title=title, description=description,
+        url=source_url, source="manual", value_usd=0,
+        roi_score=roi, metadata={"hn_url": source_url},
+    )
+    console.print(f"[green]✓ SaaS signal added (id: {oid})[/green]")
+    console.print(f"  Title:  {title}")
+    console.print(f"  Source: {source_url}")
+    console.print("\nRun [bold]python main.py work --type saas --limit 1[/bold] to generate a spec + outreach pitch.")
 
 
 # ---------------------------------------------------------------------------
