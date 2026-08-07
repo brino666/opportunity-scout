@@ -517,7 +517,11 @@ Produce a JSON object with:
   scaffold_code — a Next.js or Python FastAPI starter (key files only, as a single markdown code block)
   deploy_notes  — step-by-step to get live on Vercel + Supabase"""
 
-    scaffold_raw = _call_llm(scaffold_prompt, system=system, model=LLM_CAPABLE, max_tokens=3000)
+    # Generous on purpose -- same undersized-budget bug already found and
+    # fixed twice today elsewhere (solve_bounty, and this same function's
+    # first call above): a real multi-file starter easily runs past 3000
+    # tokens before the JSON closes.
+    scaffold_raw = _call_llm(scaffold_prompt, system=system, model=LLM_CAPABLE, max_tokens=8000)
     scaffold_parsed = _safe_json(scaffold_raw)
     if scaffold_parsed:
         parsed["scaffold_code"] = scaffold_parsed.get("scaffold_code", "")
@@ -525,6 +529,13 @@ Produce a JSON object with:
     else:
         logger.warning("Scaffold generation failed to parse for %r — spec is still usable without it", parsed.get("product_name"))
         parsed["scaffold_code"] = ""
-        parsed["deploy_notes"] = "Scaffold generation failed — spec text is still valid, re-run `work` to retry just the code."
+        # NOT "re-run work to retry" -- this opportunity is already marked
+        # "working" by the time this runs, and work() only ever fetches
+        # status="new" rows, so a re-run grabs a DIFFERENT idea, not this one.
+        parsed["deploy_notes"] = (
+            "Scaffold code generation didn't complete this time. The spec above is real and "
+            "usable on its own -- describe the product to Claude directly if you want scaffold "
+            "code for it now; `work` will not retry this specific opportunity."
+        )
 
     return parsed
