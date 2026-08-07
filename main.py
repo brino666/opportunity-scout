@@ -284,7 +284,9 @@ def security_scan(repo_key: str, clone_path: str) -> None:
 
 
 @cli.command()
-@click.option("--type", "pipeline", default="all", help="all | bounty | seo | saas | scankit")
+@click.option("--type", "pipeline", default="all",
+              type=click.Choice(["all", "bounty", "seo", "saas", "scankit"]),
+              help="Which pipeline to run")
 def scout(pipeline: str) -> None:
     """Scan official APIs for new income opportunities."""
     store.init_db()
@@ -372,7 +374,9 @@ def scout(pipeline: str) -> None:
 # ---------------------------------------------------------------------------
 
 @cli.command()
-@click.option("--type", "pipeline", default="all", help="all | bounty | seo | saas | scankit")
+@click.option("--type", "pipeline", default="all",
+              type=click.Choice(["all", "bounty", "seo", "saas", "scankit"]),
+              help="Which pipeline to run")
 @click.option("--limit", default=3, show_default=True, help="Max opportunities to work on per type")
 def work(pipeline: str, limit: int) -> None:
     """Generate deliverables for top-ranked opportunities. Results go to review queue."""
@@ -713,7 +717,9 @@ def dashboard() -> None:
 # ---------------------------------------------------------------------------
 
 @cli.command()
-@click.option("--type", "pipeline", default="all", help="all | seo | saas")
+@click.option("--type", "pipeline", default="all",
+              type=click.Choice(["all", "bounty", "seo", "saas", "scankit"]),
+              help="Which pipeline to run")
 @click.option("--limit", default=3, show_default=True, help="Max items to work on per pipeline type")
 def run(pipeline: str, limit: int) -> None:
     """Full cycle: scout → work → dashboard. You still review before submit."""
