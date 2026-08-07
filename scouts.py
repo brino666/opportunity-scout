@@ -491,9 +491,19 @@ def scout_github_bounties(max_results: int = 15) -> list[dict[str, Any]]:
     repo_cache: dict[str, dict | None] = {}
     results: list[dict[str, Any]] = []
 
+    # Tracked separately from "filtered out for being low-quality" on purpose —
+    # a rate-limited repo lookup and a genuinely dead repo both end up skipped,
+    # but they mean completely different things. Without this, "0 candidates"
+    # looks identical whether nothing real was found or every single lookup
+    # silently failed -- exactly what happened on a real run with no
+    # GITHUB_TOKEN set (60 unauthenticated requests/hour is easy to exhaust).
+    already_seen = 0
+    lookup_failed = 0
+
     for hit in raw_hits:
         html_url = hit.get("html_url", "")
         if not html_url or html_url in _seen_urls:
+            already_seen += 1
             continue
 
         repo_api_url = hit.get("repository_url", "")
@@ -505,6 +515,7 @@ def scout_github_bounties(max_results: int = 15) -> list[dict[str, Any]]:
             time.sleep(0.2)
         repo = repo_cache[repo_api_url]
         if not repo:
+            lookup_failed += 1
             continue  # couldn't fetch repo health signals — skip rather than guess
 
         # Real, checkable legitimacy signals — not a guess about the specific listing.
@@ -540,5 +551,21 @@ def scout_github_bounties(max_results: int = 15) -> list[dict[str, Any]]:
     # tiebreaker — neither is a guarantee, just a reasonable default sort.
     results.sort(key=lambda r: (r["value_usd"], r["repo_stars"]), reverse=True)
 
-    logger.info("GitHub bounty scout: %d plausible candidate(s) found (of %d raw hits)", len(results), len(raw_hits))
+    logger.info(
+        "GitHub bounty scout: %d plausible candidate(s) found (of %d raw hits, "
+        "%d already seen, %d repo lookups failed)",
+        len(results), len(raw_hits), already_seen, lookup_failed,
+    )
+    # Unauthenticated GitHub API calls are capped at 60/hour total. If most or
+    # all of this run's repo lookups failed, that's almost certainly why —
+    # not that every single candidate happened to be junk today.
+    unresolved = len(raw_hits) - already_seen
+    if unresolved > 0 and lookup_failed >= unresolved * 0.5:
+        logger.warning(
+            "%d of %d repo lookups failed this run -- that's very likely GitHub's "
+            "60-requests/hour UNAUTHENTICATED rate limit, not a lack of real candidates. "
+            "Set GITHUB_TOKEN in your .env (no special scopes needed for this) to raise "
+            "that to 5000/hour, then try again in a bit.",
+            lookup_failed, unresolved,
+        )
     return results[:max_results]
