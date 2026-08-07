@@ -477,6 +477,7 @@ def scout_github_bounties(max_results: int = 15) -> list[dict[str, Any]]:
         _seen_urls = set()
 
     raw_hits: list[dict] = []
+    raw_hit_urls: set[str] = set()
     for query in GITHUB_BOUNTY_LABEL_QUERIES:
         data = _get(
             "https://api.github.com/search/issues",
@@ -485,7 +486,14 @@ def scout_github_bounties(max_results: int = 15) -> list[dict[str, Any]]:
         )
         if not data:
             continue
-        raw_hits.extend(data.get("items", []))
+        # An issue carrying both the "💎 Bounty" and generic "bounty" labels
+        # matches both queries -- dedupe within this run, not just against
+        # previous ones, or it'd get processed (and possibly counted) twice.
+        for item in data.get("items", []):
+            url = item.get("html_url", "")
+            if url and url not in raw_hit_urls:
+                raw_hit_urls.add(url)
+                raw_hits.append(item)
         time.sleep(0.5)  # stay well clear of the search API's tighter rate limit
 
     repo_cache: dict[str, dict | None] = {}
